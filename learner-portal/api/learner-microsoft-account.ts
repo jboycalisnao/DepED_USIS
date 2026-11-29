@@ -41,11 +41,11 @@ const buildMailNickname = (userPrincipalName: string) =>
 
 const buildPolicyPassword = (learner: any) => {
   const lastName = toText(learner.last_name).replace(/[^a-zA-Z]/g, '') || 'Learner';
-  const firstUpper = (lastName.charAt(0) || 'L').toUpperCase();
-  const lowerSegment = (lastName.slice(1, 4) || 'ear').toLowerCase();
+  const fourLetters = (lastName.length >= 4 ? lastName : `${lastName}xxxx`).slice(0, 4);
+  const firstUpper = fourLetters.charAt(0).toUpperCase();
+  const lowerSegment = fourLetters.slice(1, 4).toLowerCase();
   const digitSegment = toText(learner.lrn).replace(/\D/g, '').slice(-4).padStart(4, '0');
-  const candidate = `${firstUpper}${lowerSegment}${digitSegment}`;
-  return candidate.length >= 8 ? candidate : `${candidate}a9`;
+  return `${firstUpper}${lowerSegment}${digitSegment}`;
 };
 
 const getAccessToken = async (tenantId: string, clientId: string, clientSecret: string) => {
@@ -297,7 +297,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     const accessToken = await getAccessToken(tenantId, clientId, clientSecret);
     const userPrincipalName = buildMicrosoftUsername(learner);
     const mailNickname = buildMailNickname(userPrincipalName);
-    const temporaryPassword = buildPolicyPassword(learner);
+    const temporaryPassword = toText(learner.login_password_plain) || buildPolicyPassword(learner);
     const displayName = [learner.first_name, learner.middle_name, learner.last_name].map(toText).filter(Boolean).join(' ');
     const givenName = toText(learner.first_name);
     const surname = toText(learner.last_name);
@@ -394,7 +394,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       ok: true,
       created: true,
       temporaryPassword,
-      ...learnerStatusPayload(updatedLearner || { ...learner, microsoft_user_id: createdUserId, microsoft_upn: userPrincipalName }, true),
+      ...learnerStatusPayload({ ...learner, ...(updatedLearner || {}), microsoft_user_id: createdUserId, microsoft_upn: userPrincipalName }, true),
     });
   } catch (error: any) {
     return json(res, 500, { ok: false, error: 'Unable to process learner Microsoft account service.', details: error?.message || String(error) });

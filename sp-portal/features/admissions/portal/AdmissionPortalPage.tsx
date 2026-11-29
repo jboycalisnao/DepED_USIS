@@ -9,7 +9,7 @@ import { ProgramOfferings } from './components/ProgramOfferings';
 import { RequirementsChecklist } from './components/RequirementsChecklist';
 import { SchoolIdentityHeader } from './components/SchoolIdentityHeader';
 import { useAdmissionPortal } from './hooks/useAdmissionPortal';
-import { PortalSeo } from '../../../../components/ui/PortalSeo';
+import { PortalSeo } from '../../../components/ui/PortalSeo';
 
 export function AdmissionPortalPage() {
   const { regionSlug, divisionSlug, schoolId } = useParams();

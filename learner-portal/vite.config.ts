@@ -63,11 +63,11 @@ const buildMicrosoftUsername = (learner: any) => {
 
 const buildMicrosoftPassword = (learner: any) => {
   const lastName = toText(learner.last_name).replace(/[^a-zA-Z]/g, '') || 'Learner';
-  const firstUpper = (lastName.charAt(0) || 'L').toUpperCase();
-  const lowerSegment = (lastName.slice(1, 4) || 'ear').toLowerCase();
+  const fourLetters = (lastName.length >= 4 ? lastName : `${lastName}xxxx`).slice(0, 4);
+  const firstUpper = fourLetters.charAt(0).toUpperCase();
+  const lowerSegment = fourLetters.slice(1, 4).toLowerCase();
   const digitSegment = toText(learner.lrn).replace(/\D/g, '').slice(-4).padStart(4, '0');
-  const candidate = `${firstUpper}${lowerSegment}${digitSegment}`;
-  return candidate.length >= 8 ? candidate : `${candidate}a9`;
+  return `${firstUpper}${lowerSegment}${digitSegment}`;
 };
 
 const buildMailNickname = (userPrincipalName: string) =>
@@ -515,7 +515,7 @@ export default defineConfig(({ mode }) => {
           const accessToken = await getMicrosoftAccessToken(tenantId, clientId, clientSecret);
           const userPrincipalName = buildMicrosoftUsername(learner);
           const mailNickname = buildMailNickname(userPrincipalName);
-          const temporaryPassword = buildMicrosoftPassword(learner);
+          const temporaryPassword = toText(learner.login_password_plain) || buildMicrosoftPassword(learner);
           const displayName = [learner.first_name, learner.middle_name, learner.last_name].map(toText).filter(Boolean).join(' ') || toText(learner.lrn) || 'Learner';
           const givenName = toText(learner.first_name);
           const surname = toText(learner.last_name);
@@ -626,7 +626,7 @@ export default defineConfig(({ mode }) => {
             ok: true,
             created: true,
             temporaryPassword,
-            ...learnerMicrosoftStatusPayload(updateResult.data || { ...learner, microsoft_user_id: createdUserId, microsoft_upn: userPrincipalName }, true),
+            ...learnerMicrosoftStatusPayload({ ...learner, ...(updateResult.data || {}), microsoft_user_id: createdUserId, microsoft_upn: userPrincipalName }, true),
           }));
         } catch (error: any) {
           res.statusCode = 500;
