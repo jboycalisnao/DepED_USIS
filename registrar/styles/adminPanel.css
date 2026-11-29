@@ -1202,15 +1202,46 @@
 
 .registrar-credentials-page__copy-cell > span:first-child {
   display: inline-block;
-  max-width: 260px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  word-break: break-word;
 }
 
 .registrar-credentials-page__copy-cell:hover {
   border-color: var(--deped-line);
   background: #f8fafc;
+}
+
+.registrar-credentials-page__copy-indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.registrar-credentials-page__copy-indicator.is-copied,
+.registrar-credentials-page__copy-indicator.is-copied .material-symbols-outlined {
+  color: #15803d;
+}
+
+.registrar-credentials-page__copied-label {
+  font-size: 12px;
+  font-weight: 700;
+  color: #15803d;
+}
+
+.registrar-credentials-page__copy-cell > .registrar-credential-detail__cell-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+.registrar-credential-detail__subtext {
+  display: block;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.3;
+  color: var(--deped-muted);
 }
 
 .registrar-credentials-page__status-tag {

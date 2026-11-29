@@ -196,18 +196,38 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         if (!newPassword) return json(res, 400, { error: 'newPassword is required for reset-password.' });
         if (!graphKey) return json(res, 409, { error: 'Learner has no linked Microsoft account.' });
         const accessToken = await getAccessToken(tenantId, clientId, clientSecret);
-        const patchGivenName = givenName || String(learnerResult.data.first_name || '').trim();
-        const patchSurname = surname || String(learnerResult.data.last_name || '').trim();
-        const resetResponse = await fetch(`https://graph.microsoft.com/v1.0/users/${encodeURIComponent(graphKey)}`, {
-          method: 'PATCH',
-          headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            passwordProfile: { forceChangePasswordNextSignIn: false, password: newPassword },
-            ...(patchGivenName ? { givenName: patchGivenName } : {}),
-            ...(patchSurname ? { surname: patchSurname } : {}),
-          }),
+        const primaryKey = String(learnerResult.data.microsoft_user_id || '').trim();
+        const fallbackUpn = String(learnerResult.data.microsoft_upn || '').trim();
+        const patchBody = JSON.stringify({
+          passwordProfile: { forceChangePasswordNextSignIn: false, password: newPassword },
         });
-        if (!resetResponse.ok) return json(res, 502, { error: 'Microsoft password reset failed', details: await resetResponse.text() });
+        const sendPasswordPatch = (targetKey: string) =>
+          fetch(`https://graph.microsoft.com/v1.0/users/${encodeURIComponent(targetKey)}`, {
+            method: 'PATCH',
+            headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+            body: patchBody,
+          });
+
+        let resetResponse = await sendPasswordPatch(graphKey);
+        if (resetResponse.status === 404 && primaryKey && fallbackUpn && primaryKey !== fallbackUpn) {
+          resetResponse = await sendPasswordPatch(fallbackUpn);
+        }
+        if (!resetResponse.ok) {
+          const rawError = await resetResponse.text();
+          let graphMessage = rawError;
+          try {
+            const parsedErr = JSON.parse(rawError);
+            if (parsedErr?.error?.message) {
+              graphMessage = `${parsedErr.error.code ? `${parsedErr.error.code}: ` : ''}${parsedErr.error.message}`;
+            }
+          } catch {
+            // keep raw text
+          }
+          if (resetResponse.status === 403) {
+            graphMessage = `${graphMessage} (Ensure the Azure App Registration is assigned the Password Administrator or User Administrator Entra role.)`;
+          }
+          return json(res, 502, { error: 'Microsoft password reset failed', details: graphMessage });
+        }
         await supabaseAdmin.from('registrar_learners').update({ microsoft_last_synced_at: nowIso, microsoft_account_status: 'Active' }).eq('id', learnerId);
         return json(res, 200, { learnerId, microsoftAccountStatus: 'Active', microsoftLastSyncedAt: nowIso });
       }

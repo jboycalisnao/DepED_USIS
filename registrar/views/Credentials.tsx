@@ -12,11 +12,30 @@ import { buildMicrosoftUsername, createPolicyPassword, createUniquePolicyPasswor
 import { sendLearnerCredentialsViaWebhook } from '../features/registrar/learners/services/sendLearnerCredentialsEmail';
 import { getActiveLearnersForYear } from '../services/dashboardService';
 
+const CREDENTIALS_GRADE_STORAGE_KEY = 'registrar_credentials_selected_grade';
+const CREDENTIALS_SECTION_STORAGE_KEY = 'registrar_credentials_selected_section';
+
 const Credentials: React.FC = () => {
   const navigate = useNavigate();
   const { learners, sections, activeSchoolYear, gradeLevels, registrarAccess, updateLearnerCredentials, updateLearner, loading } = useStore();
-  const [selectedGrade, setSelectedGrade] = useState<GradeLevel>(gradeLevels[0] || GradeLevel.GRADE_7);
-  const [selectedSectionId, setSelectedSectionId] = useState<string>('all');
+  const [selectedGrade, setSelectedGrade] = useState<GradeLevel>(() => {
+    try {
+      const saved = sessionStorage.getItem(CREDENTIALS_GRADE_STORAGE_KEY) as GradeLevel | null;
+      if (saved && (gradeLevels.length === 0 || gradeLevels.includes(saved))) {
+        return saved;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return gradeLevels[0] || GradeLevel.GRADE_7;
+  });
+  const [selectedSectionId, setSelectedSectionId] = useState<string>(() => {
+    try {
+      return sessionStorage.getItem(CREDENTIALS_SECTION_STORAGE_KEY) || 'all';
+    } catch {
+      return 'all';
+    }
+  });
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedLearnerIds, setSelectedLearnerIds] = useState<Set<string>>(new Set());
   const [pendingMicrosoftAccountLearnerId, setPendingMicrosoftAccountLearnerId] = useState<string | null>(null);
@@ -401,16 +420,43 @@ const Credentials: React.FC = () => {
   const autoExpandSectionKey = selectedSectionId === 'all' ? undefined : selectedSectionId;
 
   useEffect(() => {
+    try {
+      sessionStorage.setItem(CREDENTIALS_GRADE_STORAGE_KEY, selectedGrade);
+    } catch {
+      // ignore storage errors
+    }
+  }, [selectedGrade]);
+
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(CREDENTIALS_SECTION_STORAGE_KEY, selectedSectionId);
+    } catch {
+      // ignore storage errors
+    }
+  }, [selectedSectionId]);
+
+  useEffect(() => {
     if (gradeLevels.length === 0) return;
+    if (selectedGrade && gradeLevels.includes(selectedGrade)) {
+      return;
+    }
     const firstGradeWithLearners = gradeLevels.find((grade) => gradeHasLearners(grade));
     const nextGrade = firstGradeWithLearners || gradeLevels[0];
     if (nextGrade && nextGrade !== selectedGrade) {
       setSelectedGrade(nextGrade);
       setSelectedSectionId('all');
     }
-    // Re-run only when the available grades or current learner pool changes.
+    // Only fall back when the selected grade is missing or invalid for available grade levels.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [gradeLevels, activeLearnersForYear, activeSchoolYear.label, sections]);
+  }, [gradeLevels, selectedGrade]);
+
+  useEffect(() => {
+    if (selectedSectionId === 'all' || sections.length === 0) return;
+    const stillValid = sectionsForGrade.some((section) => section.id === selectedSectionId);
+    if (!stillValid) {
+      setSelectedSectionId('all');
+    }
+  }, [sections.length, sectionsForGrade, selectedSectionId]);
 
   const sectionListData = useMemo<UsisGradeSectionListGrade[]>(() => {
     if (groupedBySection.length === 0) return [];

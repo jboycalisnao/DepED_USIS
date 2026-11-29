@@ -1,15 +1,29 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import TopCenterAlert from '../../components/TopCenterAlert';
 import { useStore } from '../../store';
 import { createResetVariantPassword } from './credentialsHelpers';
 import { UsisAlertModal } from '../../../common/components/UsisAlertModal';
 
+type CopyTargetKey = 'lrn' | 'username' | 'password' | 'microsoft' | 'notice';
+
+const getPasswordChangedStorageKey = (learnerId: string) =>
+  `usis_learner_password_changed_at_${learnerId}`;
+
+const formatPasswordChangedAt = (iso?: string) => {
+  if (!iso) return 'Not recorded';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return date.toLocaleString();
+};
+
 export default function CredentialDetailPage() {
   const { learnerId } = useParams();
   const navigate = useNavigate();
   const { learners, updateLearner } = useStore();
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [copiedKey, setCopiedKey] = useState<CopyTargetKey | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
   const [isBusy, setIsBusy] = useState(false);
   const [confirmModal, setConfirmModal] = useState<{
     action: null | 'reset' | 'delete' | 'toggle-login';
@@ -17,14 +31,60 @@ export default function CredentialDetailPage() {
     title: string;
   }>({ action: null, message: '', title: '' });
 
-  const learner = useMemo(() => learners.find((row) => row.id === learnerId), [learners, learnerId]);
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
-  const copyValue = async (value: string, label: string) => {
+  const markCopied = (key: CopyTargetKey) => {
+    setCopiedKey(key);
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      setCopiedKey((current) => (current === key ? null : current));
+      copyTimerRef.current = null;
+    }, 2000);
+  };
+
+  const learner = useMemo(() => learners.find((row) => row.id === learnerId), [learners, learnerId]);
+  const [savedPasswordChangedAt, setSavedPasswordChangedAt] = useState<string>(() => {
+    if (!learnerId) return '';
+    try {
+      return localStorage.getItem(getPasswordChangedStorageKey(learnerId)) || '';
+    } catch {
+      return '';
+    }
+  });
+
+  useEffect(() => {
+    if (!learnerId) {
+      setSavedPasswordChangedAt('');
+      return;
+    }
+    try {
+      setSavedPasswordChangedAt(localStorage.getItem(getPasswordChangedStorageKey(learnerId)) || '');
+    } catch {
+      setSavedPasswordChangedAt('');
+    }
+  }, [learnerId]);
+
+  const passwordLastChangedAt =
+    savedPasswordChangedAt ||
+    learner?.microsoftLastSyncedAt ||
+    learner?.microsoftCreatedAt ||
+    learner?.createdAt ||
+    '';
+
+  const copyValue = async (key: CopyTargetKey, value: string, label: string) => {
     const next = String(value || '').trim();
     if (!next) return setFeedback(`No ${label} available to copy.`);
     try {
       await navigator.clipboard.writeText(next);
-      setFeedback(`${label} copied.`);
+      markCopied(key);
     } catch {
       setFeedback(`Unable to copy ${label}.`);
     }
@@ -55,7 +115,7 @@ If you been having trouble in accessing your account, you can go to help.leonnhs
 
     try {
       await navigator.clipboard.writeText(notice);
-      setFeedback('Credentials notice text copied.');
+      markCopied('notice');
     } catch {
       setFeedback('Unable to copy credentials notice text.');
     }
@@ -64,37 +124,66 @@ If you been having trouble in accessing your account, you can go to help.leonnhs
   const performResetPortalAndMicrosoft = async () => {
     if (!learner) return;
     const nextPassword = createResetVariantPassword(learner);
+    const hasLinkedMicrosoft = Boolean(
+      String(learner.microsoftUserId || '').trim() || String(learner.microsoftUpn || '').trim(),
+    );
     setIsBusy(true);
     try {
-      const localResult = await updateLearner(learner.id, { loginPassword: nextPassword, loginStatus: 'Active' });
+      let syncedAt = learner.microsoftLastSyncedAt || '';
+      let syncedStatus = learner.microsoftAccountStatus || 'Not Linked';
+
+      if (hasLinkedMicrosoft) {
+        const msResponse = await fetch('/api/microsoft-users', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'reset-password',
+            learnerId: learner.id,
+            newPassword: nextPassword,
+          }),
+        });
+
+        const msJson = await msResponse.json().catch(() => ({}));
+        if (!msResponse.ok) {
+          const detailText = msJson?.details ? ` (${String(msJson.details)})` : '';
+          setFeedback(
+            `Microsoft password reset failed: ${String(msJson?.error || 'Unknown error')}${detailText}. Learner USIS password was kept unchanged.`,
+          );
+          return;
+        }
+
+        syncedAt = String(msJson?.microsoftLastSyncedAt || new Date().toISOString());
+        syncedStatus = String(msJson?.microsoftAccountStatus || learner.microsoftAccountStatus || 'Active');
+      }
+
+      const localResult = await updateLearner(learner.id, {
+        loginPassword: nextPassword,
+        loginStatus: 'Active',
+        ...(hasLinkedMicrosoft
+          ? {
+              microsoftLastSyncedAt: syncedAt,
+              microsoftAccountStatus: syncedStatus,
+            }
+          : {}),
+      });
       if (localResult?.error) {
-        setFeedback(`Failed to reset learner password: ${localResult.error}`);
+        setFeedback(`Failed to save reset password: ${localResult.error}`);
         return;
       }
 
-      const msResponse = await fetch('/api/microsoft-users', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          action: 'reset-password',
-          learnerId: learner.id,
-          newPassword: nextPassword,
-          givenName: learner.firstName || '',
-          surname: learner.lastName || '',
-        }),
-      });
-
-      const msJson = await msResponse.json().catch(() => ({}));
-      if (!msResponse.ok) {
-        setFeedback(`Learner password updated, but Microsoft reset failed: ${String(msJson?.error || 'Unknown error')}`);
-        return;
+      const changedAtIso = syncedAt || new Date().toISOString();
+      try {
+        localStorage.setItem(getPasswordChangedStorageKey(learner.id), changedAtIso);
+      } catch {
+        // ignore storage errors
       }
+      setSavedPasswordChangedAt(changedAtIso);
 
-      await updateLearner(learner.id, {
-        microsoftLastSyncedAt: String(msJson?.microsoftLastSyncedAt || new Date().toISOString()),
-        microsoftAccountStatus: String(msJson?.microsoftAccountStatus || learner.microsoftAccountStatus || 'Active'),
-      });
-      setFeedback('Learner portal password and Microsoft password reset successfully.');
+      setFeedback(
+        hasLinkedMicrosoft
+          ? 'Learner portal password and Microsoft password reset successfully.'
+          : 'Learner portal password reset successfully.',
+      );
     } finally {
       setIsBusy(false);
     }
@@ -204,17 +293,38 @@ If you been having trouble in accessing your account, you can go to help.leonnhs
         </div>
 
         <div className="registrar-credential-detail__grid">
-          <button type="button" className="registrar-credentials-page__copy-cell" onClick={() => copyValue(learner.lrn || '', 'LRN')}>
-            <span>LRN: {learner.lrn}</span><span className="material-symbols-outlined">content_copy</span>
+          <button type="button" className="registrar-credentials-page__copy-cell" onClick={() => copyValue('lrn', learner.lrn || '', 'LRN')}>
+            <span>LRN: {learner.lrn}</span>
+            <span className={`registrar-credentials-page__copy-indicator ${copiedKey === 'lrn' ? 'is-copied' : ''}`}>
+              {copiedKey === 'lrn' ? <span className="registrar-credentials-page__copied-label">Copied</span> : null}
+              <span className="material-symbols-outlined">{copiedKey === 'lrn' ? 'check' : 'content_copy'}</span>
+            </span>
           </button>
-          <button type="button" className="registrar-credentials-page__copy-cell" onClick={() => copyValue(learner.loginUsername || learner.lrn, 'Username')}>
-            <span>Username: {learner.loginUsername || learner.lrn}</span><span className="material-symbols-outlined">content_copy</span>
+          <button type="button" className="registrar-credentials-page__copy-cell" onClick={() => copyValue('username', learner.loginUsername || learner.lrn, 'Username')}>
+            <span>Username: {learner.loginUsername || learner.lrn}</span>
+            <span className={`registrar-credentials-page__copy-indicator ${copiedKey === 'username' ? 'is-copied' : ''}`}>
+              {copiedKey === 'username' ? <span className="registrar-credentials-page__copied-label">Copied</span> : null}
+              <span className="material-symbols-outlined">{copiedKey === 'username' ? 'check' : 'content_copy'}</span>
+            </span>
           </button>
-          <button type="button" className="registrar-credentials-page__copy-cell" onClick={() => copyValue(learner.loginPassword || '', 'Password')}>
-            <span>Password: {learner.loginPassword || '-'}</span><span className="material-symbols-outlined">content_copy</span>
+          <button type="button" className="registrar-credentials-page__copy-cell" onClick={() => copyValue('password', learner.loginPassword || '', 'Password')}>
+            <span className="registrar-credential-detail__cell-stack">
+              <span>Password: {learner.loginPassword || '-'}</span>
+              <span className="registrar-credential-detail__subtext">
+                Last changed: {formatPasswordChangedAt(passwordLastChangedAt)}
+              </span>
+            </span>
+            <span className={`registrar-credentials-page__copy-indicator ${copiedKey === 'password' ? 'is-copied' : ''}`}>
+              {copiedKey === 'password' ? <span className="registrar-credentials-page__copied-label">Copied</span> : null}
+              <span className="material-symbols-outlined">{copiedKey === 'password' ? 'check' : 'content_copy'}</span>
+            </span>
           </button>
-          <button type="button" className="registrar-credentials-page__copy-cell" onClick={() => copyValue(learner.microsoftUpn || '', 'Microsoft Email')}>
-            <span>Microsoft Email: {learner.microsoftUpn || 'Not Linked'}</span><span className="material-symbols-outlined">content_copy</span>
+          <button type="button" className="registrar-credentials-page__copy-cell" onClick={() => copyValue('microsoft', learner.microsoftUpn || '', 'Microsoft Email')}>
+            <span>Microsoft Email: {learner.microsoftUpn || 'Not Linked'}</span>
+            <span className={`registrar-credentials-page__copy-indicator ${copiedKey === 'microsoft' ? 'is-copied' : ''}`}>
+              {copiedKey === 'microsoft' ? <span className="registrar-credentials-page__copied-label">Copied</span> : null}
+              <span className="material-symbols-outlined">{copiedKey === 'microsoft' ? 'check' : 'content_copy'}</span>
+            </span>
           </button>
           <button
             type="button"
@@ -229,7 +339,7 @@ If you been having trouble in accessing your account, you can go to help.leonnhs
 
         <div className="registrar-credential-detail__actions">
           <button type="button" className="secondary-button" onClick={copyCredentialNotice} disabled={isBusy}>
-            Copy Notice Text
+            {copiedKey === 'notice' ? 'Copied Notice Text' : 'Copy Notice Text'}
           </button>
           <button type="button" className="primary-button" onClick={handleResetPortalAndMicrosoft} disabled={isBusy}>
             Reset Learner + Microsoft Password

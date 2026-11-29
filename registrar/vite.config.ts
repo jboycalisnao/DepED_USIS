@@ -347,27 +347,46 @@ export default defineConfig(({ mode }) => {
                   return;
                 }
                 const accessToken = await getAccessToken();
-                const patchGivenName = givenName || String(learnerResult.data.first_name || '').trim();
-                const patchSurname = surname || String(learnerResult.data.last_name || '').trim();
-                const resetResponse = await fetch(`https://graph.microsoft.com/v1.0/users/${encodeURIComponent(graphKey)}`, {
-                  method: 'PATCH',
-                  headers: {
-                    Authorization: `Bearer ${accessToken}`,
-                    'Content-Type': 'application/json',
+                const primaryKey = String(learnerResult.data.microsoft_user_id || '').trim();
+                const fallbackUpn = String(learnerResult.data.microsoft_upn || '').trim();
+                const patchBody = JSON.stringify({
+                  passwordProfile: {
+                    forceChangePasswordNextSignIn: false,
+                    password: newPassword,
                   },
-                  body: JSON.stringify({
-                    passwordProfile: {
-                      forceChangePasswordNextSignIn: false,
-                      password: newPassword,
-                    },
-                    ...(patchGivenName ? { givenName: patchGivenName } : {}),
-                    ...(patchSurname ? { surname: patchSurname } : {}),
-                  }),
                 });
+                const sendPasswordPatch = (targetKey: string) =>
+                  fetch(`https://graph.microsoft.com/v1.0/users/${encodeURIComponent(targetKey)}`, {
+                    method: 'PATCH',
+                    headers: {
+                      Authorization: `Bearer ${accessToken}`,
+                      'Content-Type': 'application/json',
+                    },
+                    body: patchBody,
+                  });
+
+                let resetResponse = await sendPasswordPatch(graphKey);
+                if (resetResponse.status === 404 && primaryKey && fallbackUpn && primaryKey !== fallbackUpn) {
+                  resetResponse = await sendPasswordPatch(fallbackUpn);
+                }
                 if (!resetResponse.ok) {
+                  const rawError = await resetResponse.text();
+                  let graphMessage = rawError;
+                  try {
+                    const parsedErr = JSON.parse(rawError);
+                    if (parsedErr?.error?.message) {
+                      graphMessage = `${parsedErr.error.code ? `${parsedErr.error.code}: ` : ''}${parsedErr.error.message}`;
+                    }
+                  } catch {
+                    // keep raw text
+                  }
+                  if (resetResponse.status === 403) {
+                    graphMessage = `${graphMessage} (Ensure the Azure App Registration is assigned the Password Administrator or User Administrator Entra role.)`;
+                  }
+                  console.error('[registrar/api/microsoft-users] reset-password failed:', resetResponse.status, graphMessage);
                   res.statusCode = 502;
                   res.setHeader('Content-Type', 'application/json');
-                  res.end(JSON.stringify({ error: 'Microsoft password reset failed', details: await resetResponse.text() }));
+                  res.end(JSON.stringify({ error: 'Microsoft password reset failed', details: graphMessage }));
                   return;
                 }
                 await supabaseAdmin
